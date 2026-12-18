@@ -1,0 +1,232 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0f766e">
+  <title>RoamLedger</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main id="app"><section class="card"><p>Connecting to RoamLedger…</p></section></main>
+
+  <script type="module">
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/11.10.0/firebase-app.js";
+    import { getAuth, signInAnonymously, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.10.0/firebase-auth.js";
+    import { getFirestore, collection, doc, getDoc, setDoc, updateDoc, onSnapshot, query, where, deleteDoc } from "https://www.gstatic.com/firebasejs/11.10.0/firebase-firestore.js";
+
+    // RoamLedger Firebase web configuration
+    const firebaseConfig = {
+      apiKey: "AIzaSyBgNtf-zhgCncIKG46TjzUM9RwXWlvVmpg",
+      authDomain: "roamledger0.firebaseapp.com",
+      projectId: "roamledger0",
+      storageBucket: "roamledger0.firebasestorage.app",
+      messagingSenderId: "184401536355",
+      appId: "1:184401536355:web:ab9505607ecd3a89aedf56"
+    };
+
+    const firebaseApp = initializeApp(firebaseConfig);
+    const auth = getAuth(firebaseApp);
+    const db = getFirestore(firebaseApp);
+    const $ = (selector) => document.querySelector(selector);
+    const app = $("#app");
+    const PROFILE_KEY = "roamledger_profile_v1";
+    const escapeHTML = (value) => String(value ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+    const money = value => "₹" + (Math.round(Number(value || 0) * 100) / 100).toLocaleString("en-IN");
+    const transportNames = { car:"🚗 Car", bus:"🚌 Bus", train:"🚆 Train", plane:"✈️ Plane", bike:"🏍️ Bike", other:"🚐 Other" };
+
+    let currentUser = null;
+    let profile = null;
+    let groups = [];
+    let activeGroupId = null;
+    let unsubscribeGroups = null;
+    let unsubscribeActiveGroup = null;
+    let activeGroupData = null;
+
+    function showError(message) {
+      app.innerHTML = `<section class="card"><h2>Something went wrong</h2><p class="error">${escapeHTML(message)}</p><button onclick="location.reload()">Try again</button></section>`;
+    }
+
+    function render() {
+      if (!currentUser) return;
+      if (!profile) return renderSignup();
+      if (!activeGroupId) return renderHome();
+      if (!activeGroupData) {
+        app.innerHTML = '<section class="card"><p>Loading group…</p></section>';
+        return;
+      }
+      renderGroup(activeGroupData);
+    }
+
+    function renderSignup() {
+      app.innerHTML = `
+        <section class="card auth-card">
+          <h1>🧭 RoamLedger</h1>
+          <p>Plan trips, track shared expenses and settle up with your friends.</p>
+          <form id="signupForm">
+            <label>Your name</label>
+            <input name="name" required maxlength="40" placeholder="Enter your name">
+            <label>Mobile number</label>
+            <input name="phone" required inputmode="numeric" pattern="[0-9]{10}" maxlength="10" placeholder="10-digit mobile number">
+            <button type="submit">Continue</button>
+          </form>
+          <p class="muted small">Your profile is saved on this device. Your groups and expenses are shared through Firebase.</p>
+        </section>`;
+      $("#signupForm").addEventListener("submit", e => {
+        e.preventDefault();
+        const f = new FormData(e.currentTarget);
+        profile = { uid: currentUser.uid, name: String(f.get("name")).trim(), phone: String(f.get("phone")).trim() };
+        localStorage.setItem(PROFILE_KEY, JSON.stringify(profile));
+        startGroupsListener();
+        render();
+      });
+    }
+
+    function startGroupsListener() {
+      if (unsubscribeGroups) unsubscribeGroups();
+      const q = query(collection(db, "groups"), where("memberUids", "array-contains", currentUser.uid));
+      unsubscribeGroups = onSnapshot(q, snapshot => {
+        groups = snapshot.docs.map(d => ({ id:d.id, ...d.data() }));
+        if (activeGroupId) {
+          const updated = groups.find(g => g.id === activeGroupId);
+          if (updated) activeGroupData = updated;
+          else { activeGroupId = null; activeGroupData = null; }
+        }
+        render();
+      }, err => showError("Could not load your groups: " + err.message));
+    }
+
+    function makeCode() {
+      const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+      return Array.from({length:6}, () => chars[Math.floor(Math.random()*chars.length)]).join("");
+    }
+
+    async function saveGroup(group) {
+      const ref = doc(db, "groups", group.id);
+      const { id, ...payload } = group;
+      await setDoc(ref, payload, { merge:true });
+    }
+
+    async function renderHome() {
+      app.innerHTML = `
+        <header class="topbar">
+          <div><h1>🧭 RoamLedger</h1><p>Hey, ${escapeHTML(profile.name)}!</p></div>
+          <button class="secondary" id="changeProfile">Edit profile</button>
+        </header>
+        <section class="card">
+          <h2>Create a group</h2>
+          <form id="createGroupForm"><label>Trip / group name</label><input name="name" required maxlength="60" placeholder="e.g. Goa trip"><button type="submit">Create group</button></form>
+        </section>
+        <section class="card">
+          <h2>Join a group</h2>
+          <form id="joinGroupForm"><label>6-character group code</label><input name="code" required minlength="6" maxlength="6" placeholder="Enter group code" style="text-transform:uppercase"><button type="submit">Join group</button><p id="joinError" class="error" role="alert"></p></form>
+        </section>
+        <section class="card">
+          <h2>Your groups</h2>
+          ${groups.length ? `<div class="group-list">${groups.map(g => `<button class="group-item" data-open="${escapeHTML(g.id)}"><span><strong>${escapeHTML(g.name)}</strong><small>Code: ${escapeHTML(g.code)} · ${(g.members||[]).length} member(s)</small></span><span>Open →</span></button>`).join("")}</div>` : `<p class="muted">You haven't created or joined any groups yet.</p>`}
+        </section>
+        <p class="muted small center">Cloud sync enabled · Changes appear on group members' devices.</p>`;
+
+      $("#createGroupForm").addEventListener("submit", async e => {
+        e.preventDefault();
+        const button = e.currentTarget.querySelector("button[type=submit]"); button.disabled = true;
+        try {
+          const name = String(new FormData(e.currentTarget).get("name")).trim();
+          let code, ref, exists = true;
+          while (exists) { code = makeCode(); ref = doc(db,"groups",code); exists = (await getDoc(ref)).exists(); }
+          const group = { id:code, code, name, createdAt:Date.now(), ownerUid:currentUser.uid, memberUids:[currentUser.uid], members:[{name:profile.name,phone:profile.phone}], trip:{from:"",to:"",transport:"",started:false}, expenses:[] };
+          await saveGroup(group);
+          openGroup(code);
+        } catch (err) { alert("Could not create group: " + err.message); button.disabled = false; }
+      });
+
+      $("#joinGroupForm").addEventListener("submit", async e => {
+        e.preventDefault();
+        const button = e.currentTarget.querySelector("button[type=submit]"); button.disabled = true;
+        const code = String(new FormData(e.currentTarget).get("code")).trim().toUpperCase();
+        try {
+          const ref = doc(db,"groups",code); const snap = await getDoc(ref);
+          if (!snap.exists()) { $("#joinError").textContent = "Group not found. Check the 6-character code."; button.disabled = false; return; }
+          const g = {id:snap.id,...snap.data()};
+          const member = g.members.find(m => m.phone === profile.phone);
+          if (!member) g.members.push({name:profile.name,phone:profile.phone});
+          if (!g.memberUids.includes(currentUser.uid)) g.memberUids.push(currentUser.uid);
+          await saveGroup(g);
+          openGroup(code);
+        } catch (err) { $("#joinError").textContent = "Could not join: " + err.message; button.disabled = false; }
+      });
+
+      document.querySelectorAll("[data-open]").forEach(b => b.addEventListener("click", () => openGroup(b.dataset.open)));
+      $("#changeProfile").addEventListener("click", () => {
+        const name = prompt("Your name:",profile.name); if (!name || !name.trim()) return;
+        profile.name = name.trim(); localStorage.setItem(PROFILE_KEY,JSON.stringify(profile));
+        render();
+      });
+    }
+
+    function openGroup(code) {
+      activeGroupId = code; activeGroupData = null;
+      if (unsubscribeActiveGroup) unsubscribeActiveGroup();
+      unsubscribeActiveGroup = onSnapshot(doc(db,"groups",code), snap => {
+        if (!snap.exists()) { activeGroupId=null; activeGroupData=null; render(); return; }
+        activeGroupData = {id:snap.id,...snap.data()}; render();
+      }, err => showError("Could not open group: " + err.message));
+      render();
+    }
+
+    function renderGroup(group) {
+      const members = group.members || []; const expenses = group.expenses || [];
+      const memberOptions = members.map(m => `<label class="check-row"><input type="checkbox" name="splitWith" value="${escapeHTML(m.phone)}" checked> ${escapeHTML(m.name)}</label>`).join("");
+      const total = expenses.reduce((sum,x)=>sum+Number(x.amount),0);
+      app.innerHTML = `
+        <header class="topbar"><div><h1>🧭 ${escapeHTML(group.name)}</h1><p>Group code: <strong>${escapeHTML(group.code)}</strong></p></div><button class="secondary" id="backHome">← Groups</button></header>
+        <section class="card"><div class="section-heading"><h2>Trip details</h2><span class="badge">${group.trip?.started?"Trip started":"Not started"}</span></div>
+          <form id="tripForm"><label>Starting point</label><input name="from" value="${escapeHTML(group.trip?.from||"")}" placeholder="e.g. Dharwad"><label>Destination</label><input name="to" value="${escapeHTML(group.trip?.to||"")}" placeholder="e.g. Goa"><label>Transport</label><select name="transport"><option value="">Choose transport</option>${Object.entries(transportNames).map(([k,v])=>`<option value="${k}" ${group.trip?.transport===k?"selected":""}>${v}</option>`).join("")}</select><button type="submit">Save trip details</button>${group.trip?.from&&group.trip?.to&&group.trip?.transport&&!group.trip?.started?`<button type="button" class="secondary" id="startTrip">Start trip</button>`:""}<p id="tripMessage" class="success" role="status"></p></form>
+        </section>
+        <section class="card"><h2>Members (${members.length})</h2><div class="member-list">${members.map(m=>`<span class="member-chip">${escapeHTML(m.name)}</span>`).join("")}</div>
+          <form id="addMemberForm" class="inline-form"><input name="name" required maxlength="40" placeholder="Friend's name"><input name="phone" required inputmode="numeric" pattern="[0-9]{10}" maxlength="10" placeholder="10-digit mobile"><button type="submit">Add friend</button></form>
+          <p class="muted small">Use the group code to let a friend join from their own device. Manually added names are placeholders for expense splitting.</p>
+        </section>
+        <section class="card"><h2>Add an expense</h2><form id="expenseForm"><label>Expense title</label><input name="title" required maxlength="70" placeholder="e.g. Hotel booking"><label>Amount (₹)</label><input name="amount" required type="number" min="0.01" step="0.01" placeholder="Enter amount"><label>Paid by</label><select name="payer">${members.map(m=>`<option value="${escapeHTML(m.phone)}" ${m.phone===profile.phone?"selected":""}>${escapeHTML(m.name)}</option>`).join("")}</select><label>Split between</label><div class="split-list">${memberOptions}</div><button type="submit">Add expense</button><p id="expenseError" class="error" role="alert"></p></form></section>
+        <section class="card"><div class="section-heading"><h2>Expenses</h2><strong>${money(total)}</strong></div>
+          ${expenses.length?`<div class="expense-list">${expenses.slice().reverse().map(x=>`<article class="expense-item"><div><strong>${escapeHTML(x.title)}</strong><small>${money(x.amount)} · Paid by ${escapeHTML(memberName(group,x.payer))}</small><small>Split: ${(x.split||[]).map(p=>escapeHTML(memberName(group,p))).join(", ")}</small></div><div class="expense-actions"><button class="text-button" data-edit="${escapeHTML(x.id)}">Edit</button><button class="text-button danger" data-delete="${escapeHTML(x.id)}">Delete</button></div></article>`).join("")}</div>`:`<p class="muted">No expenses added yet.</p>`}
+        </section><section class="card"><h2>Settlement summary</h2>${renderSettlement(group)}</section>
+        ${group.ownerUid===currentUser.uid?`<button class="danger-button" id="deleteGroup">Delete this group</button>`:""}`;
+
+      $("#backHome").addEventListener("click",()=>{activeGroupId=null;activeGroupData=null;if(unsubscribeActiveGroup){unsubscribeActiveGroup();unsubscribeActiveGroup=null;}render();});
+      $("#tripForm").addEventListener("submit",async e=>{e.preventDefault();const f=new FormData(e.currentTarget);group.trip={...group.trip,from:String(f.get("from")).trim(),to:String(f.get("to")).trim(),transport:f.get("transport")};try{await saveGroup(group);}catch(err){alert("Could not save trip details: "+err.message);}});
+      if($("#startTrip")) $("#startTrip").addEventListener("click",async()=>{group.trip.started=true;try{await saveGroup(group);}catch(err){alert(err.message);}});
+      $("#addMemberForm").addEventListener("submit",async e=>{e.preventDefault();const f=new FormData(e.currentTarget);const phone=String(f.get("phone")).trim();if(group.members.some(m=>m.phone===phone))return alert("This mobile number is already in the group.");group.members.push({name:String(f.get("name")).trim(),phone});try{await saveGroup(group);}catch(err){alert("Could not add friend: "+err.message);}});
+      $("#expenseForm").addEventListener("submit",async e=>{e.preventDefault();const f=new FormData(e.currentTarget);const split=[...e.currentTarget.querySelectorAll('input[name="splitWith"]:checked')].map(i=>i.value);const amount=Number(f.get("amount"));if(!split.length){$("#expenseError").textContent="Select at least one person to split this expense.";return;}if(!Number.isFinite(amount)||amount<=0){$("#expenseError").textContent="Enter a valid amount.";return;}group.expenses.push({id:crypto.randomUUID(),title:String(f.get("title")).trim(),amount,payer:f.get("payer"),split,createdAt:Date.now()});try{await saveGroup(group);}catch(err){alert("Could not add expense: "+err.message);}});
+      document.querySelectorAll("[data-delete]").forEach(b=>b.addEventListener("click",async()=>{if(!confirm("Delete this expense?"))return;group.expenses=group.expenses.filter(x=>x.id!==b.dataset.delete);try{await saveGroup(group);}catch(err){alert(err.message);}}));
+      document.querySelectorAll("[data-edit]").forEach(b=>b.addEventListener("click",async()=>{const x=group.expenses.find(v=>v.id===b.dataset.edit);if(!x)return;const title=prompt("Expense title:",x.title);if(title===null)return;const amountText=prompt("Amount in ₹:",String(x.amount));if(amountText===null)return;const amount=Number(amountText);if(!title.trim()||!Number.isFinite(amount)||amount<=0)return alert("Enter a valid title and amount.");x.title=title.trim();x.amount=amount;try{await saveGroup(group);}catch(err){alert(err.message);}}));
+      if($("#deleteGroup")) $("#deleteGroup").addEventListener("click",async()=>{if(!confirm("Delete this group and all its expenses for everyone?"))return;try{await deleteDoc(doc(db,"groups",group.id));activeGroupId=null;activeGroupData=null;if(unsubscribeActiveGroup){unsubscribeActiveGroup();unsubscribeActiveGroup=null;}render();}catch(err){alert("Could not delete group: "+err.message);}});
+    }
+
+    function memberName(group,phone){return (group.members||[]).find(m=>m.phone===phone)?.name||phone;}
+    function renderSettlement(group){
+      const members=group.members||[], expenses=group.expenses||[];const balances=Object.fromEntries(members.map(m=>[m.phone,0]));
+      for(const x of expenses){if(!x.split?.length)continue;const share=Number(x.amount)/x.split.length;balances[x.payer]=(balances[x.payer]||0)+Number(x.amount);x.split.forEach(p=>balances[p]=(balances[p]||0)-share);}
+      const creditors=Object.entries(balances).filter(([,v])=>v>0.009).map(([phone,amount])=>({phone,amount}));const debtors=Object.entries(balances).filter(([,v])=>v< -0.009).map(([phone,amount])=>({phone,amount:-amount}));const transfers=[];let i=0,j=0;
+      while(i<debtors.length&&j<creditors.length){const amount=Math.min(debtors[i].amount,creditors[j].amount);if(amount>0.009)transfers.push(`${escapeHTML(memberName(group,debtors[i].phone))} pays <strong>${money(amount)}</strong> to ${escapeHTML(memberName(group,creditors[j].phone))}`);debtors[i].amount-=amount;creditors[j].amount-=amount;if(debtors[i].amount<0.01)i++;if(creditors[j].amount<0.01)j++;}
+      if(!expenses.length)return '<p class="muted">Add expenses to see who owes whom.</p>';
+      const rows=members.map(m=>`<div class="balance-row"><span>${escapeHTML(m.name)}</span><strong class="${balances[m.phone]>=0?"positive":"negative"}">${balances[m.phone]>=0?"+":"−"}${money(Math.abs(balances[m.phone]||0))}</strong></div>`).join("");
+      return `<div class="balance-list">${rows}</div><h3>Who pays whom</h3>${transfers.length?`<ul class="settlement-list">${transfers.map(t=>`<li>${t}</li>`).join("")}</ul>`:'<p class="muted">Everyone is settled up.</p>'}`;
+    }
+
+    try {
+      await signInAnonymously(auth);
+      onAuthStateChanged(auth, user => {
+        if (!user) return;
+        currentUser = user;
+        try { const saved=JSON.parse(localStorage.getItem(PROFILE_KEY)||"null"); profile=saved&&saved.uid===user.uid?saved:null; }
+        catch { profile=null; }
+        if (profile) startGroupsListener();
+        render();
+      });
+    } catch (err) {
+      showError("Firebase sign-in failed. Check that Anonymous sign-in is enabled in Firebase Authentication. Details: " + err.message);
+    }
+  </script>
+</body>
+</html>

@@ -13,7 +13,7 @@
   <script type="module">
     import { initializeApp } from "https://www.gstatic.com/firebasejs/11.10.0/firebase-app.js";
     import { getAuth, signInAnonymously, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.10.0/firebase-auth.js";
-    import { getFirestore, collection, doc, getDoc, setDoc, updateDoc, onSnapshot, query, where, deleteDoc } from "https://www.gstatic.com/firebasejs/11.10.0/firebase-firestore.js";
+    import { initializeFirestore, collection, doc, getDoc, setDoc, updateDoc, onSnapshot, query, where, deleteDoc } from "https://www.gstatic.com/firebasejs/11.10.0/firebase-firestore.js";
 
     // RoamLedger Firebase web configuration
     const firebaseConfig = {
@@ -27,7 +27,9 @@
 
     const firebaseApp = initializeApp(firebaseConfig);
     const auth = getAuth(firebaseApp);
-    const db = getFirestore(firebaseApp);
+    // Use long-polling transport to improve compatibility with networks that block
+    // Firestore WebChannel connections.
+    const db = initializeFirestore(firebaseApp, { experimentalForceLongPolling: true });
     const $ = (selector) => document.querySelector(selector);
     const app = $("#app");
     const PROFILE_KEY = "roamledger_profile_v1";
